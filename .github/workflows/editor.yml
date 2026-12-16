@@ -27,6 +27,21 @@ jobs:
           test "$(head -1 evidence.txt)" = 95dc8db1026112a271c2dbb4d649387184342214
           echo '52f6a18f012610905f4caaec3a9c09bad84836e82a1dd74e4ec43e3b477aaff5  MacOS/cap-gpui' | shasum -a 256 -c -
           test "$(lipo -archs MacOS/cap-gpui)" = x86_64
+          python3 <<'LINKS'
+          import pathlib,os
+          fw=pathlib.Path('Frameworks/Spacedrive.framework')
+          for f in fw.rglob('*'):
+              if f.is_symlink() and not f.exists():
+                  target=os.readlink(f)
+                  if '/Spacedrive.framework/' in target:
+                      local=fw/target.split('/Spacedrive.framework/')[-1]
+                      assert local.resolve().is_relative_to(fw.resolve())
+                      f.unlink()
+                      f.symlink_to(os.path.relpath(local,f.parent))
+                      print('relocated',f)
+          print([str(x) for x in fw.rglob('libavcodec*')])
+          assert (fw/'Libraries/libavcodec.61.19.100.dylib').is_file()
+          LINKS
           sw_vers
           cat > display.swift <<'SWIFT'
           import AppKit
@@ -70,8 +85,8 @@ jobs:
                   finally:
                       if p.poll() is None: p.kill()
                       p.wait()
-              for line in pathlib.Path('editor.log').read_text(errors='replace').splitlines()[-30:]:
-                  if any(k in line.lower() for k in ['metal','graphics','panic','failed','error','window','device','dyld']):
+              for line in pathlib.Path('editor.log').read_text(errors='replace').splitlines()[-50:]:
+                  if any(k in line.lower() for k in ['metal','graphics','panic','failed','error','window','device','dyld','reason:','library not loaded']):
                       print('log:',line[:400].replace(str(root),'<workspace>'))
               files=list(out.glob('*.png'))
               assert len(files)==1,'editor did not save one PNG'
