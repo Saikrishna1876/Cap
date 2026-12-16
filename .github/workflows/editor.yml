@@ -52,6 +52,32 @@ jobs:
           print("Capture preflight", CGPreflightScreenCaptureAccess())
           SWIFT
           swift display.swift
+          cat > pixels.swift <<'SWIFT'
+          import AppKit
+          import ImageIO
+          let args=CommandLine.arguments
+          if args.count == 1 {
+              NSPasteboard.general.clearContents()
+              exit(0)
+          }
+          if args[1]=="copy" {
+              guard let data=NSPasteboard.general.data(forType:.tiff) ?? NSPasteboard.general.data(forType:.png) else {exit(2)}
+              try data.write(to: URL(fileURLWithPath:args[2]))
+              exit(0)
+          }
+          let input=URL(fileURLWithPath:args[1])
+          let src=CGImageSourceCreateWithURL(input as CFURL,nil)!
+          let image=CGImageSourceCreateImageAtIndex(src,0,nil)!
+          let w=image.width,h=image.height
+          var bytes=[UInt8](repeating:0,count:w*h*4)
+          bytes.withUnsafeMutableBytes { buffer in
+              let ctx=CGContext(data:buffer.baseAddress,width:w,height:h,bitsPerComponent:8,bytesPerRow:4*w,space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
+              ctx.draw(image,in:CGRect(x:0,y:0,width:w,height:h))
+          }
+          try Data(bytes).write(to: URL(fileURLWithPath:args[2]))
+          print(w,h)
+          SWIFT
+          swiftc pixels.swift -o pixels
       - name: Open synthetic 2x screenshot and exercise editor output
         run: |
           ulimit -c 0
@@ -63,8 +89,9 @@ jobs:
           w,h=1600,3200
           rows=[bytes([0])+bytes([20,90,190,255])*(i+1)+bytes([210,30,70,120])*(w-i-1) for i in range(150)]
           png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',u(w)+u(h)+bytes([8,6,0,0,0]))+chunk(b'IDAT',zlib.compress(b''.join(rows[i%150] for i in range(h))))+chunk(b'IEND',b'')
-          for border in (False,True):
-              home=root/str(border)
+          import itertools
+          for mode,scale,border in itertools.product(['SAVE','COPY'],[False,True],[False,True]):
+              home=root/f'{mode}-{scale}-{border}'
               bundle=home/'Border.cap'
               bundle.mkdir(parents=True)
               out=home/'output'
@@ -73,12 +100,16 @@ jobs:
               (bundle/'capture.json').write_text('{"scale":2,"srgb":true,"name":"Border"}')
               (bundle/'recording-meta.json').write_text('{"pretty_name":"Border","display":{"path":"original.png","fps":0,"start_time":0}}')
               (bundle/'project-config.json').write_text('{"background":{"source":{"type":"color","value":[255,255,255],"alpha":0},"shadow":0,"padding":0,"inset":0,"rounding":0,"blur":0},"annotations":[]}')
-              (home/'store').write_text(json.dumps(dict(screenshot_output=dict(exportPath=str(out),addBorder=border,scaleRetinaTo1x=False,askForName=False,fileFormat="png"))))
-              env=dict(PATH=os.environ['PATH'],HOME=str(home),TMPDIR=os.environ['TMPDIR'],DYLD_FRAMEWORK_PATH=str(root/'Frameworks'),DYLD_LIBRARY_PATH=f'{root}/Frameworks:{root}/Frameworks/Spacedrive.framework/Libraries',CAP_GPUI_APP_DATA_DIR=str(home),CAP_GPUI_AUTO_SCREENSHOT_EDITOR=str(bundle),CAP_GPUI_AUTO_SCREENSHOT_SAVE='1',RUST_LOG='warn')
+              (home/'store').write_text(json.dumps(dict(screenshot_output=dict(exportPath=str(out),addBorder=border,scaleRetinaTo1x=scale,clipboardFormat="image",askForName=False,fileFormat="png"))))
+              env=dict(PATH=os.environ['PATH'],HOME=str(home),TMPDIR=os.environ['TMPDIR'],DYLD_FRAMEWORK_PATH=str(root/'Frameworks'),DYLD_LIBRARY_PATH=f'{root}/Frameworks:{root}/Frameworks/Spacedrive.framework/Libraries',CAP_GPUI_APP_DATA_DIR=str(home),CAP_GPUI_AUTO_SCREENSHOT_EDITOR=str(bundle),RUST_LOG='warn')
+              env['CAP_GPUI_AUTO_SCREENSHOT_'+mode]='1'
+              print('CHECK',mode,scale,border,flush=True)
+              if mode=='COPY': subprocess.run(['./pixels'],check=True)
               with open('editor.log','w') as log:
                   p=subprocess.Popen(['./MacOS/cap-gpui'],env=env,stdout=log,stderr=log)
                   try:
                       for _ in range(60):
+                          if mode=='COPY' and subprocess.run(['./pixels','copy',out/'clipboard.tiff']).returncode==0: break
                           if p.poll() is not None or list(out.glob('*.png')): break
                           time.sleep(1)
                       print('border',border,'exit before cleanup',p.poll())
@@ -88,9 +119,21 @@ jobs:
               for line in pathlib.Path('editor.log').read_text(errors='replace').splitlines()[-50:]:
                   if any(k in line.lower() for k in ['metal','graphics','panic','failed','error','window','device','dyld','reason:','library not loaded']):
                       print('log:',line[:400].replace(str(root),'<workspace>'))
-              files=list(out.glob('*.png'))
-              assert len(files)==1,'editor did not save one PNG'
-              dims=struct.unpack('>II',files[0].read_bytes()[16:24])
-              print('saved',dims)
-              assert dims==(w+2*border,h+2*border)
+              files=list(out.glob('*.png' if mode=='SAVE' else '*.tiff'))
+              assert len(files)==1,'missing output'
+              dims=tuple(map(int,subprocess.check_output(['./pixels',files[0],home/'pixels']).split()))
+              print('OUTPUT',mode,scale,border,dims)
+              a,b=w//(1+scale),h//(1+scale)
+              assert dims==(a+2*border,b+2*border)
+              data=(home/'pixels').read_bytes()
+              assert len(set(data[3::4]))>1
+              if not border:
+                  ref=data
+                  continue
+              edge=bytes([0,0,0,38])
+              row=(a+2)*4
+              assert data[:row]==data[-row:]==edge*(a+2)
+              for i in range(b):
+                  assert data[(i+1)*row:(i+2)*row]==edge+ref[i*a*4:(i+1)*a*4]+edge,i
+              print('PASS',mode,scale,'all interior and perimeter pixels, premultiplied sRGB')
           PY
