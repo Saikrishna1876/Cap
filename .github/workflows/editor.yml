@@ -35,10 +35,10 @@ jobs:
                   target=os.readlink(f)
                   if '/Spacedrive.framework/' in target:
                       local=fw/target.split('/Spacedrive.framework/')[-1]
-                      assert local.resolve().is_relative_to(fw.resolve())
+                      assert '..' not in local.parts and not local.is_absolute()
                       f.unlink()
                       f.symlink_to(os.path.relpath(local,f.parent))
-                      print('relocated',f)
+                      print('relocated',f,'to',local)
           print([str(x) for x in fw.rglob('libavcodec*')])
           assert (fw/'Libraries/libavcodec.61.19.100.dylib').is_file()
           LINKS
