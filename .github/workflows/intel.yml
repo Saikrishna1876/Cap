@@ -1,0 +1,89 @@
+name: Cap Intel check
+on:
+  push:
+    branches: [ci/intel-cap-check]
+    paths: [.github/workflows/intel.yml]
+permissions:
+  contents: read
+concurrency:
+  group: cap-intel-only
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'Saikrishna1876/Cap' && github.actor == 'Saikrishna1876' && github.event.repository.private == false
+    runs-on: macos-15-intel
+    timeout-minutes: 70
+    env:
+      HEAD_SHA: 95dc8db1026112a271c2dbb4d649387184342214
+    steps:
+      - name: Verify public source and host
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          sw_vers
+          xcodebuild -version
+          df -h .
+          case "$HEAD_SHA" in
+            95dc8db1026112a271c2dbb4d649387184342214) pr=5601 ;;
+            *) exit 64 ;;
+          esac
+          git init -q Cap
+          git -C Cap fetch --no-tags --depth=1 https://github.com/CapSoftware/Cap.git "refs/pull/$pr/head"
+          test "$(git -C Cap rev-parse FETCH_HEAD)" = "$HEAD_SHA"
+          git -C Cap checkout -q --detach FETCH_HEAD
+          git -C Cap log -1 --format=%H
+          rustup toolchain install 1.95.0 --profile minimal --no-self-update
+      - name: Prepare pinned GPUI and native libraries
+        working-directory: Cap
+        run: |
+          env -i HOME="$HOME" PATH="$PATH" TMPDIR="$TMPDIR" RUST_TARGET_TRIPLE=x86_64-apple-darwin bash -eu -o pipefail <<'SH'
+          bash scripts/prepare-gpui-dependency.sh
+          test "$(git -C ../zed-cap rev-parse HEAD)" = 5d1f83d9f27a19bec1fb241dc33b42238af9cf8d
+          node scripts/setup.js
+          shasum -a 256 target/v0.25-native-deps-x86_64-darwin-apple.tar.xz apps/desktop-gpui/Cargo.lock
+          df -h .
+          SH
+      - name: Build desktop only
+        working-directory: Cap
+        run: |
+          env -i HOME="$HOME" PATH="$PATH" TMPDIR="$TMPDIR" bash -eu -o pipefail <<'SH'
+          export MACOSX_DEPLOYMENT_TARGET="$(node scripts/build-macos-packages.mjs --deployment-target)"
+          export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=3
+          cd apps/desktop-gpui
+          rustc +1.95.0 -vV
+          cargo +1.95.0 build --locked -p cap-desktop-gpui --bin cap-gpui \
+            --config 'profile.dev.package."*".debug=0' \
+            --config 'profile.dev.package."*".opt-level=0' \
+            --config 'profile.dev.package.cap-desktop-gpui.debug=0' \
+            --config 'profile.dev.package.cap-desktop-gpui.incremental=false'
+          SH
+      - name: Stage and check non-graphical entry point
+        run: |
+          set -euo pipefail
+          test "$(git -C Cap rev-parse HEAD)" = "$HEAD_SHA"
+          git -C Cap diff --exit-code -- apps/desktop-gpui/src apps/desktop-gpui/kernels apps/desktop-gpui/Cargo.lock
+          dest="$RUNNER_TEMP/stage"
+          mkdir -p "$dest/MacOS" "$dest/Frameworks" "$RUNNER_TEMP/cap-data"
+          cp Cap/apps/desktop-gpui/target/debug/cap-gpui "$dest/MacOS/"
+          cp -R Cap/target/Frameworks/Spacedrive.framework "$dest/Frameworks/"
+          cp Cap/target/native-deps/onnxruntime/lib/libonnxruntime.dylib "$dest/Frameworks/"
+          cd "$dest"
+          bin=MacOS/cap-gpui
+          test "$(lipo -archs "$bin")" = x86_64
+          { echo "$HEAD_SHA"; file "$bin"; shasum -a 256 "$bin"; otool -L "$bin"; } | tee evidence.txt
+          code=0
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP/cap-data" CAP_GPUI_APP_DATA_DIR="$RUNNER_TEMP/cap-data" DYLD_FRAMEWORK_PATH="$PWD/Frameworks" DYLD_LIBRARY_PATH="$PWD/Frameworks:$PWD/Frameworks/Spacedrive.framework/Libraries" "./$bin" --cap-text-recognition 2> smoke.txt || code=$?
+          cat smoke.txt
+          test "$code" = 2
+          rg -F -- '--cap-text-recognition needs an image path' smoke.txt
+          tar -czf "$RUNNER_TEMP/cap-intel.tar.gz" MacOS Frameworks evidence.txt smoke.txt
+          shasum -a 256 "$RUNNER_TEMP/cap-intel.tar.gz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cap-intel-${{ env.HEAD_SHA }}
+          path: ${{ runner.temp }}/cap-intel.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      - if: always()
+        run: df -h .
