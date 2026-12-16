@@ -13,8 +13,14 @@ jobs:
     if: github.repository == 'Saikrishna1876/Cap' && github.actor == 'Saikrishna1876' && github.event.repository.private == false
     runs-on: macos-15-intel
     timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        head:
+          - '8e5f6164dbfc2c0bd6ed43675ab1c4ce3724430f'
+          - '467328daedbc4dd5b062e408eaf03cdd6580085c'
     env:
-      HEAD_SHA: 95dc8db1026112a271c2dbb4d649387184342214
+      HEAD_SHA: ${{ matrix.head }}
     steps:
       - name: Verify public source and host
         run: |
@@ -24,7 +30,8 @@ jobs:
           xcodebuild -version
           df -h .
           case "$HEAD_SHA" in
-            95dc8db1026112a271c2dbb4d649387184342214) pr=5601 ;;
+            8e5f6164dbfc2c0bd6ed43675ab1c4ce3724430f) pr=5602 ;;
+            467328daedbc4dd5b062e408eaf03cdd6580085c) pr=5600 ;;
             *) exit 64 ;;
           esac
           git init -q Cap
