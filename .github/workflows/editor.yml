@@ -1,0 +1,81 @@
+name: Intel screenshot editor
+on:
+  push:
+    branches: [ci/intel-cap-check]
+    paths: [.github/workflows/editor.yml]
+permissions:
+  actions: read
+jobs:
+  editor:
+    if: github.repository == 'Saikrishna1876/Cap' && github.actor == 'Saikrishna1876' && github.event.repository.private == false
+    runs-on: macos-15-intel
+    timeout-minutes: 8
+    steps:
+      - name: Fetch pinned border build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh api repos/Saikrishna1876/Cap/actions/artifacts/16958800722/zip > cap.zip
+          echo '04a90bbc5bfe9b3626dc02ad0fa69f668965fa65aa3455fc8dfd9d0ea7771d1c  cap.zip' | shasum -a 256 -c -
+      - name: Verify binary and inspect display capabilities
+        run: |
+          set -eu
+          unzip -q cap.zip
+          tar xzf cap-intel.tar.gz
+          head -1 evidence.txt
+          test "$(head -1 evidence.txt)" = 95dc8db1026112a271c2dbb4d649387184342214
+          echo '52f6a18f012610905f4caaec3a9c09bad84836e82a1dd74e4ec43e3b477aaff5  MacOS/cap-gpui' | shasum -a 256 -c -
+          test "$(lipo -archs MacOS/cap-gpui)" = x86_64
+          sw_vers
+          cat > display.swift <<'SWIFT'
+          import AppKit
+          import Metal
+          print("Metal devices", MTLCopyAllDevices().map { $0.name })
+          print("Default Metal", MTLCreateSystemDefaultDevice()?.name ?? "none")
+          print("Display scales", NSScreen.screens.map { $0.backingScaleFactor })
+          print("Capture preflight", CGPreflightScreenCaptureAccess())
+          SWIFT
+          swift display.swift
+      - name: Open synthetic 2x screenshot and exercise editor output
+        run: |
+          ulimit -c 0
+          python3 <<'PY'
+          import json,os,pathlib,struct,subprocess,time,zlib
+          root=pathlib.Path.cwd()
+          def u(n): return struct.pack(">I",n)
+          def chunk(k,b): return u(len(b))+k+b+u(zlib.crc32(k+b))
+          w,h=1600,3200
+          rows=[bytes([0])+bytes([20,90,190,255])*(i+1)+bytes([210,30,70,120])*(w-i-1) for i in range(150)]
+          png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',u(w)+u(h)+bytes([8,6,0,0,0]))+chunk(b'IDAT',zlib.compress(b''.join(rows[i%150] for i in range(h))))+chunk(b'IEND',b'')
+          for border in (False,True):
+              home=root/str(border)
+              bundle=home/'Border.cap'
+              bundle.mkdir(parents=True)
+              out=home/'output'
+              out.mkdir()
+              (bundle/'original.png').write_bytes(png)
+              (bundle/'capture.json').write_text('{"scale":2,"srgb":true,"name":"Border"}')
+              (bundle/'recording-meta.json').write_text('{"pretty_name":"Border","display":{"path":"original.png","fps":0,"start_time":0}}')
+              (bundle/'project-config.json').write_text('{"background":{"source":{"type":"color","value":[255,255,255],"alpha":0},"shadow":0,"padding":0,"inset":0,"rounding":0,"blur":0},"annotations":[]}')
+              (home/'store').write_text(json.dumps(dict(screenshot_output=dict(exportPath=str(out),addBorder=border,scaleRetinaTo1x=False,askForName=False,fileFormat="png"))))
+              env=dict(PATH=os.environ['PATH'],HOME=str(home),TMPDIR=os.environ['TMPDIR'],DYLD_FRAMEWORK_PATH=str(root/'Frameworks'),DYLD_LIBRARY_PATH=f'{root}/Frameworks:{root}/Frameworks/Spacedrive.framework/Libraries',CAP_GPUI_APP_DATA_DIR=str(home),CAP_GPUI_AUTO_SCREENSHOT_EDITOR=str(bundle),CAP_GPUI_AUTO_SCREENSHOT_SAVE='1',RUST_LOG='warn')
+              with open('editor.log','w') as log:
+                  p=subprocess.Popen(['./MacOS/cap-gpui'],env=env,stdout=log,stderr=log)
+                  try:
+                      for _ in range(60):
+                          if p.poll() is not None or list(out.glob('*.png')): break
+                          time.sleep(1)
+                      print('border',border,'exit before cleanup',p.poll())
+                  finally:
+                      if p.poll() is None: p.kill()
+                      p.wait()
+              for line in pathlib.Path('editor.log').read_text(errors='replace').splitlines()[-30:]:
+                  if any(k in line.lower() for k in ['metal','graphics','panic','failed','error','window','device','dyld']):
+                      print('log:',line[:400].replace(str(root),'<workspace>'))
+              files=list(out.glob('*.png'))
+              assert len(files)==1,'editor did not save one PNG'
+              dims=struct.unpack('>II',files[0].read_bytes()[16:24])
+              print('saved',dims)
+              assert dims==(w+2*border,h+2*border)
+          PY
