@@ -1,4 +1,4 @@
-name: Intel screenshot editor
+name: Intel rotation
 on:
   push:
     branches: [ci/intel-cap-check]
@@ -11,21 +11,21 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 8
     steps:
-      - name: Fetch pinned border build
+      - name: Fetch pinned rotation build
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          gh api repos/Saikrishna1876/Cap/actions/artifacts/16958800722/zip > cap.zip
-          echo '04a90bbc5bfe9b3626dc02ad0fa69f668965fa65aa3455fc8dfd9d0ea7771d1c  cap.zip' | shasum -a 256 -c -
+          gh api repos/Saikrishna1876/Cap/actions/artifacts/16960627873/zip > cap.zip
+          echo 'ebbc64ee44ee529c95e76600a5a4da2bb33e846f31a0548b9ef9290d542716f7  cap.zip' | shasum -a 256 -c -
       - name: Verify binary and inspect display capabilities
         run: |
           set -eu
           unzip -q cap.zip
           tar xzf cap-intel.tar.gz
           head -1 evidence.txt
-          test "$(head -1 evidence.txt)" = 95dc8db1026112a271c2dbb4d649387184342214
-          echo '52f6a18f012610905f4caaec3a9c09bad84836e82a1dd74e4ec43e3b477aaff5  MacOS/cap-gpui' | shasum -a 256 -c -
+          test "$(head -1 evidence.txt)" = 467328daedbc4dd5b062e408eaf03cdd6580085c
+          echo '6ce796a5cdeedbf11c89998fcf5c77d931f26fc0d250d6b3442da002949e10db  MacOS/cap-gpui' | shasum -a 256 -c -
           test "$(lipo -archs MacOS/cap-gpui)" = x86_64
           python3 <<'LINKS'
           import pathlib,os
@@ -78,7 +78,7 @@ jobs:
           print(w,h)
           SWIFT
           swiftc pixels.swift -o pixels
-      - name: Open synthetic 2x screenshot and exercise editor output
+      - name: Exercise rotation
         run: |
           ulimit -c 0
           python3 <<'PY'
@@ -86,31 +86,31 @@ jobs:
           root=pathlib.Path.cwd()
           def u(n): return struct.pack(">I",n)
           def chunk(k,b): return u(len(b))+k+b+u(zlib.crc32(k+b))
-          w,h=1600,3200
-          rows=[bytes([0])+bytes([20,90,190,255])*(i+1)+bytes([210,30,70,120])*(w-i-1) for i in range(150)]
+          w,h=3840,2160
+          rows=[bytes([0])+bytes([20,90,190,255])*(i+1)+bytes([25,135,75,255])*(w-i-1) for i in range(150)]
           png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',u(w)+u(h)+bytes([8,6,0,0,0]))+chunk(b'IDAT',zlib.compress(b''.join(rows[i%150] for i in range(h))))+chunk(b'IEND',b'')
           import itertools
-          for mode,scale,border in itertools.product(['SAVE','COPY'],[False,True],[False,True]):
+          for mode,scale,border in [('ROTATE',False,False)]:
               home=root/f'{mode}-{scale}-{border}'
               bundle=home/'Border.cap'
               bundle.mkdir(parents=True)
               out=home/'output'
               out.mkdir()
               (bundle/'original.png').write_bytes(png)
-              (bundle/'capture.json').write_text('{"scale":2,"srgb":true,"name":"Border"}')
+              (bundle/'capture.json').write_text('{"scale":1,"srgb":true,"name":"Border"}')
               (bundle/'recording-meta.json').write_text('{"pretty_name":"Border","display":{"path":"original.png","fps":0,"start_time":0}}')
-              (bundle/'project-config.json').write_text('{"background":{"source":{"type":"color","value":[255,255,255],"alpha":0},"shadow":0,"padding":0,"inset":0,"rounding":0,"blur":0},"annotations":[]}')
+              (bundle/'project-config.json').write_text('{"background":{"source":{"type":"color","value":[255,255,255],"alpha":0},"shadow":0,"padding":0,"inset":0,"rounding":0,"blur":0},"annotations":[{"id":"1","type":"rectangle","x":240,"y":210,"width":440,"height":320,"strokeColor":"#e82949","strokeWidth":18,"fillColor":"transparent","opacity":1,"rotation":0,"text":null},{"id":"2","type":"arrow","x":1200,"y":800,"width":1040,"height":220,"strokeColor":"#e82949","strokeWidth":18,"fillColor":"transparent","opacity":1,"rotation":0,"text":null},{"id":"3","type":"circle","x":2680,"y":840,"width":540,"height":560,"strokeColor":"#e82949","strokeWidth":18,"fillColor":"transparent","opacity":1,"rotation":0,"text":null}]}')
               (home/'store').write_text(json.dumps(dict(screenshot_output=dict(exportPath=str(out),addBorder=border,scaleRetinaTo1x=scale,clipboardFormat="image",askForName=False,fileFormat="png"))))
               env=dict(PATH=os.environ['PATH'],HOME=str(home),TMPDIR=os.environ['TMPDIR'],DYLD_FRAMEWORK_PATH=str(root/'Frameworks'),DYLD_LIBRARY_PATH=f'{root}/Frameworks:{root}/Frameworks/Spacedrive.framework/Libraries',CAP_GPUI_APP_DATA_DIR=str(home),CAP_GPUI_AUTO_SCREENSHOT_EDITOR=str(bundle),RUST_LOG='warn')
-              env['CAP_GPUI_AUTO_SCREENSHOT_'+mode]='1'
+              env.update(EVLOG=str(home/'events'),CAP_GPUI_AUTO_SCREENSHOT_CANVAS=f'save=png:{home}/before,wait=12000,crop,rotate,wait=5000,expand,commit,wait=5000,save=png:{out}')
               print('CHECK',mode,scale,border,flush=True)
               if mode=='COPY': subprocess.run(['./pixels'],check=True)
               with open('editor.log','w') as log:
                   p=subprocess.Popen(['./MacOS/cap-gpui'],env=env,stdout=log,stderr=log)
                   try:
-                      for _ in range(60):
+                      for _ in range(140):
                           if mode=='COPY' and subprocess.run(['./pixels','copy',out/'clipboard.tiff']).returncode==0: break
-                          if p.poll() is not None or list(out.glob('*.png')): break
+                          if p.poll() is not None or any(f.read_bytes().endswith(bytes.fromhex('49454e44ae426082')) for f in out.glob('*.png')): break
                           time.sleep(1)
                       print('border',border,'exit before cleanup',p.poll())
                   finally:
@@ -119,21 +119,34 @@ jobs:
               for line in pathlib.Path('editor.log').read_text(errors='replace').splitlines()[-50:]:
                   if any(k in line.lower() for k in ['metal','graphics','panic','failed','error','window','device','dyld','reason:','library not loaded']):
                       print('log:',line[:400].replace(str(root),'<workspace>'))
-              files=list(out.glob('*.png' if mode=='SAVE' else '*.tiff'))
-              assert len(files)==1,'missing output'
-              dims=tuple(map(int,subprocess.check_output(['./pixels',files[0],home/'pixels']).split()))
-              print('OUTPUT',mode,scale,border,dims)
-              a,b=w//(1+scale),h//(1+scale)
-              assert dims==(a+2*border,b+2*border)
-              data=(home/'pixels').read_bytes()
-              assert len(set(data[3::4]))>1
-              if not border:
-                  ref=data
-                  continue
-              edge=bytes([0,0,0,38])
-              row=(a+2)*4
-              assert data[:row]==data[-row:]==edge*(a+2)
-              for i in range(b):
-                  assert data[(i+1)*row:(i+2)*row]==edge+ref[i*a*4:(i+1)*a*4]+edge,i
-              print('PASS',mode,scale,'all interior and perimeter pixels, premultiplied sRGB')
+              print('ROTATE', (home/'events').read_text().splitlines())
+              for d in [home/'before',out]:
+                  f=next(d.glob('*.png'))
+                  a,b=map(int,subprocess.check_output(['./pixels',f,d/'pixels']).split())
+                  data=(d/'pixels').read_bytes()
+                  print('OUTPUT',d.name,a,b)
+                  marks=[]
+                  for y in range(0,b,4):
+                      for x in range(0,a,4):
+                          i=((b-y-1)*a+x)*4
+                          if data[i]>190 and data[i+1]<95 and data[i+2]<130: marks.append((x,y))
+                  print('ROTATE red pixels sampled',len(marks))
+                  assert marks
+                  print('ROTATE bounds',min(marks),max(marks),min(y for x,y in marks),max(y for x,y in marks))
+                  if d!=out:
+                      assert (a,b)==(3840,2160)
+                      before=marks
+                  else:
+                      assert (a,b)==(2592,4224)
+                      for lo,hi in [(150,800),(1100,2400),(2600,3400)]:
+                          region=[(x,y) for x,y in before if lo<x<hi]
+                          assert len(region)>50
+                          hits=0
+                          for x,y in region:
+                              i=((b-3840+x)*a+y)*4
+                              hits+=data[i]>190 and data[i+1]<95 and data[i+2]<130
+                          print('ROTATE annotation',lo,hits,len(region))
+                          assert hits>len(region)*0.9
+                      assert data[:4]==bytes([255]*4)
+                      print('PASS 4K left rotation, expanded crop, annotations and white fill')
           PY
