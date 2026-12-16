@@ -57,7 +57,8 @@ jobs:
             --config 'profile.dev.package.cap-desktop-gpui.debug=0' \
             --config 'profile.dev.package.cap-desktop-gpui.incremental=false'
           SH
-      - name: Stage and check non-graphical entry point
+      - name: Stage verified Intel executable and libraries
+        id: stage
         run: |
           set -euo pipefail
           test "$(git -C Cap rev-parse HEAD)" = "$HEAD_SHA"
@@ -71,19 +72,25 @@ jobs:
           bin=MacOS/cap-gpui
           test "$(lipo -archs "$bin")" = x86_64
           { echo "$HEAD_SHA"; file "$bin"; shasum -a 256 "$bin"; otool -L "$bin"; } | tee evidence.txt
-          code=0
-          env -i PATH="$PATH" HOME="$RUNNER_TEMP/cap-data" CAP_GPUI_APP_DATA_DIR="$RUNNER_TEMP/cap-data" DYLD_FRAMEWORK_PATH="$PWD/Frameworks" DYLD_LIBRARY_PATH="$PWD/Frameworks:$PWD/Frameworks/Spacedrive.framework/Libraries" "./$bin" --cap-text-recognition 2> smoke.txt || code=$?
-          cat smoke.txt
-          test "$code" = 2
-          rg -F -- '--cap-text-recognition needs an image path' smoke.txt
-          tar -czf "$RUNNER_TEMP/cap-intel.tar.gz" MacOS Frameworks evidence.txt smoke.txt
+          tar -czf "$RUNNER_TEMP/cap-intel.tar.gz" MacOS Frameworks evidence.txt
           shasum -a 256 "$RUNNER_TEMP/cap-intel.tar.gz"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: cap-intel-${{ env.HEAD_SHA }}
           path: ${{ runner.temp }}/cap-intel.tar.gz
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
           compression-level: 0
+      - name: Check non-graphical entry point
+        if: always() && !cancelled() && steps.stage.outcome == 'success'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/stage"
+          bin=MacOS/cap-gpui
+          code=0
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP/cap-data" CAP_GPUI_APP_DATA_DIR="$RUNNER_TEMP/cap-data" DYLD_FRAMEWORK_PATH="$PWD/Frameworks" DYLD_LIBRARY_PATH="$PWD/Frameworks:$PWD/Frameworks/Spacedrive.framework/Libraries" "./$bin" --cap-text-recognition 2> smoke.txt || code=$?
+          cat smoke.txt
+          test "$code" = 2
+          /usr/bin/grep -F -- '--cap-text-recognition needs an image path' smoke.txt
       - if: always()
         run: df -h .
